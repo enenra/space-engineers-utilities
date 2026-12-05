@@ -42,7 +42,8 @@ def link_subpart_scene(self, origin_scene, empty, target_collection, visited=Non
     if col_type == 'bs':
         subpart_col = get_cols_by_type(subpart_scene, col_type)[type_index]
     elif col_type == 'lod':
-        ref_col = get_parent_collection(context, empty).seut.ref_col
+        ref = target_collection.seut.ref_col.seut
+        ref_col = get_cols_by_type(subpart_scene, ref.col_type)[ref.type_index]
         subpart_col = get_cols_by_type(subpart_scene, col_type, ref_col)[type_index]
     elif col_type == 'mirroring':
         subpart_col = subpart_collections['main'][0]
