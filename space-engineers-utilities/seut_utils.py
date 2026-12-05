@@ -27,11 +27,11 @@ class SEUT_OT_UpdateSubpartInstances(Operator):
         return {'FINISHED'}
 
 
-def link_subpart_scene(self, origin_scene, empty, target_collection):
+def link_subpart_scene(self, origin_scene, empty, target_collection, visited=None):
     """Link instances of subpart scene objects as children to empty"""
 
     context = bpy.context
-    current_scene = context.window.scene
+    current_scene = context.scene
     subpart_scene = empty.seut.linkedScene
     parent_collections = get_collections(origin_scene)
     subpart_collections = get_collections(subpart_scene)
@@ -65,109 +65,42 @@ def link_subpart_scene(self, origin_scene, empty, target_collection):
             empty['file'] = None
             return
 
-    # Switch to subpart_scene to get collections
-    context.window.scene = subpart_scene
-    current_area = prep_context(context)
+    # A collection instance stays live: edits, nested subparts and animated empties show without copies
+    unlink_subpart_scene(empty)
+    empty.instance_type = 'COLLECTION'
+    empty.instance_collection = subpart_col
 
-    for obj in bpy.context.selected_objects:
-        obj.select_set(False)
+    if empty.instance_collection is None:
+        empty.instance_type = 'NONE'
+        seut_report(self, context, 'ERROR', False, 'E005', subpart_scene.name, current_scene.name)
+        empty.seut.linkedScene = None
+        empty['file'] = None
+        return
 
-    subpart_objects = set(subpart_col.objects)
-
-    for obj in subpart_objects:
-
-        # The following is done only on a first-level subpart as further-nested subparts already have empties as parents.
-        # Needs to account for empties being parents that aren't subpart empties.
-        if obj is not None and (obj.parent is None or obj.parent.type != 'EMPTY' or not 'file' in obj.parent) and not obj.seut.linked:
-            obj.hide_viewport = False
-            existing_objects = set(subpart_col.objects)
-
-            # Create instance of object
-            if context.window.view_layer.objects.active is not None:
-                context.window.view_layer.objects.active.select_set(state=False, view_layer=context.window.view_layer)
-            context.window.view_layer.objects.active = obj
-            obj.select_set(state=True, view_layer=context.window.view_layer)
-            bpy.ops.object.duplicate(linked=False)
-
-            new_objects = set(subpart_col.objects)
-            created_objects = new_objects.copy()
-            delete_objects = set()
-
-            for new_obj in new_objects:
-                for existing_obj in existing_objects:
-                    if new_obj == existing_obj:
-                        created_objects.remove(new_obj)
-
-                if new_obj in created_objects and new_obj.seut.linked:
-                    created_objects.remove(new_obj)
-                    delete_objects.add(new_obj)
-
-            for obj in delete_objects:
-                bpy.data.objects.remove(obj, do_unlink=True)
-
-            # Rename instance
-            linked_object = None
-            for obj in created_objects:
-                obj.name = obj.name + " (L)"
-                obj.seut.linked = True
-                linked_object = obj
-
-            if linked_object is not None:
-                # Link instance to empty
-                try:
-                    if target_collection is None:
-                        if col_type == 'bs':
-                            get_cols_by_type(current_scene, col_type)[type_index].objects.link(linked_object)
-                        if col_type == 'lod':
-                            get_cols_by_type(current_scene, col_type, ref_col)[type_index].objects.link(linked_object)
-                        else:
-                            parent_collections[col_type][0].objects.link(linked_object)
-                    else:
-                        target_collection.objects.link(linked_object)
-                except RuntimeError as e:
-                    print(f"Exception: RuntimeError '{e}'")
-                    pass
-                # apply modifiers and position/rotation/scale on objects that aren't empties
-                if linked_object.type != 'EMPTY':
-                    old_active = context.window.view_layer.objects.active
-                    if len(linked_object.modifiers) > 0:
-                        context.window.view_layer.objects.active = linked_object
-                        for mod in linked_object.modifiers:
-                            name = mod.name
-                            try:
-                                bpy.ops.object.modifier_apply(modifier = name)
-                            except Exception as e:
-                                print(f"Exception: '{e}'")
-                                pass
-
-                    bpy.ops.object.transform_apply(location = True, scale = True, rotation = True)
-                    context.window.view_layer.objects.active = old_active
-
-                lock_object(linked_object)
-                subpart_col.objects.unlink(linked_object)
-                linked_object.parent = empty
-
-                if linked_object.type == 'EMPTY' and linked_object.seut.linkedScene is not None and linked_object.seut.linkedScene.name in bpy.data.scenes and origin_scene.seut.linkSubpartInstances:
-                    # This ensures that the action of the original empty is associated with the linked one.
-                    if linked_object.animation_data is not None:
-                        if linked_object.animation_data.action is not None and linked_object.animation_data.action.name[:-4] in bpy.data.actions:
-                            duplicate_action = linked_object.animation_data.action
-                            linked_object.animation_data.action = bpy.data.actions[linked_object.animation_data.action.name[:-4]]
-                            bpy.data.actions.remove(duplicate_action)
-
-                    link_subpart_scene(self, origin_scene, linked_object, target_collection)
+    visited = (visited or set()) | {origin_scene}
+    if subpart_scene in visited:
+        return
+    for nested in list(subpart_col.objects):
+        if is_unlinked_subpart_empty(nested):
+            link_subpart_scene(self, subpart_scene, nested, nested.users_collection[0], visited)
 
 
-    # Switch back to previous scene
-    context.area.type = current_area
-    context.window.scene = current_scene
+def is_unlinked_subpart_empty(obj) -> bool:
+    return (obj is not None and obj.type == 'EMPTY' and not obj.seut.linked and 'file' in obj
+            and obj.instance_collection is None and obj.seut.linkedScene is not None
+            and obj.seut.linkedScene.name in bpy.data.scenes)
 
 
 def unlink_subpart_scene(empty):
     """Unlinks all subpart instances from an empty"""
 
+    if empty.instance_type == 'COLLECTION':
+        empty.instance_type = 'NONE'
+        empty.instance_collection = None
+
     for obj in empty.children:
-        unlink_objects_in_hierarchy(obj)
+        if obj.seut.linked:
+            unlink_objects_in_hierarchy(obj)
 
 
 def unlink_objects_in_hierarchy(obj):
